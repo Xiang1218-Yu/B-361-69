@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Stickman } from './Stickman';
-import { characterStats, gameConfig } from './mock';
+import { GAME_CONFIG } from './config/GameConfig.js';
+import { InputManager } from './systems/InputManager.js';
+import { CombatSystem } from './systems/CombatSystem.js';
+import { AIController } from './systems/AIController.js';
+import { UIManager } from './systems/UIManager.js';
 import './style.css';
 
 class Game {
@@ -12,21 +16,23 @@ class Game {
     this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true });
 
-    this.stats = characterStats;
-    this.config = gameConfig;
-    this.player = null;
-    this.enemy = null;
-    this.gameState = 'menu'; // menu, playing, gameover
+    this.gameState = 'menu';
+    this.currentDifficulty = 'normal';
+    this.lastTime = 0;
 
-    this.init();
+    this.initThree();
+    this.initSystems();
+    this.initCharacters();
+    this.initScene();
+    this.bindEvents();
+    this.animate();
   }
 
-  init() {
+  initThree() {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setClearColor(0xf5f5f5); // Clean light gray
+    this.renderer.setClearColor(0xf5f5f5);
 
-    // Lights
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
     this.scene.add(ambientLight);
 
@@ -34,12 +40,10 @@ class Game {
     directionalLight.position.set(5, 10, 5);
     this.scene.add(directionalLight);
 
-    // Add back point lights for depth
     const p1 = new THREE.PointLight(0xffffff, 0.5);
     p1.position.set(-5, 5, 5);
     this.scene.add(p1);
 
-    // Floor with AI Generated Texture
     const textureLoader = new THREE.TextureLoader();
     const floorTexture = textureLoader.load('/assets/floor_gen.svg');
     floorTexture.wrapS = floorTexture.wrapT = THREE.RepeatWrapping;
@@ -61,131 +65,182 @@ class Game {
     floor.position.y = -0.02;
     this.scene.add(floor);
 
-    // Camera
-    this.camera.position.set(this.config.cameraStartPos.x, this.config.cameraStartPos.y, this.config.cameraStartPos.z);
+    this.camera.position.set(
+      GAME_CONFIG.cameraStartPos.x,
+      GAME_CONFIG.cameraStartPos.y,
+      GAME_CONFIG.cameraStartPos.z
+    );
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.maxPolarAngle = Math.PI / 2;
-
-    // Characters
-    this.player = new Stickman(this.scene, 0x2288ff, true); // Cool Blue Player
-    this.enemy = new Stickman(this.scene, 0xff3300, false); // Hot Red Enemy
-
-    this.setupUI();
-    this.setupEvents();
-    this.animate();
   }
 
-  setupUI() {
-    this.uiLayer.innerHTML = `
-            <div id="main-menu" class="menu-overlay">
-                <h1 class="menu-title">3D 火柴人格斗</h1>
-                <button id="start-btn" class="btn">开始游戏</button>
-                <div class="controls-hint">
-                    A / D : 移动 | K / Space : 跳跃 | J : 拳 | I : 踢
-                </div>
-            </div>
-            
-            <div id="hud" class="hud-container hidden">
-                <div class="player-hud">
-                    <div class="character-name">玩家 (PLAYER)</div>
-                    <div class="health-bar-container">
-                        <div id="player-hp" class="health-bar player-health"></div>
-                    </div>
-                </div>
-                <div class="enemy-hud">
-                    <div class="character-name" style="text-align: right;">对手 (ENEMY)</div>
-                    <div class="health-bar-container">
-                        <div id="enemy-hp" class="health-bar enemy-health"></div>
-                    </div>
-                </div>
-            </div>
+  initSystems() {
+    this.inputManager = new InputManager();
+    this.combatSystem = new CombatSystem(this.scene);
+    this.aiController = new AIController(this.currentDifficulty);
+    this.uiManager = new UIManager(this.uiLayer);
 
-            <div id="mobile-controls" class="hidden">
-                <div class="control-btn" id="btn-left">←</div>
-                <div class="control-btn" id="btn-right">→</div>
-                <div class="control-btn action-btn" id="btn-jump">跳 (K)</div>
-                <div class="control-btn action-btn" id="btn-kick">踢 (I)</div>
-                <div class="control-btn action-btn" id="btn-attack">拳 (J)</div>
-            </div>
-
-            <div id="gameover-menu" class="menu-overlay hidden">
-                <h1 id="result-title" class="menu-title">游戏结束</h1>
-                <button id="restart-btn" class="btn">重新开始</button>
-            </div>
-        `;
-
-    document.getElementById('start-btn').onclick = () => this.startGame();
-    document.getElementById('restart-btn').onclick = () => this.startGame();
-
-    // Button events
-    const setupMobileBtn = (id, startAction, endAction) => {
-      const btn = document.getElementById(id);
-      btn.onmousedown = btn.ontouchstart = (e) => { e.preventDefault(); startAction(); };
-      if (endAction) {
-        btn.onmouseup = btn.ontouchend = (e) => { e.preventDefault(); endAction(); };
-      }
-    };
-
-    setupMobileBtn('btn-left', () => this.moveLeft = true, () => this.moveLeft = false);
-    setupMobileBtn('btn-right', () => this.moveRight = true, () => this.moveRight = false);
-    setupMobileBtn('btn-jump', () => this.player.jump());
-    setupMobileBtn('btn-kick', () => {
-      const hitInfo = this.player.attack('kick');
-      if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
-    });
-    setupMobileBtn('btn-attack', () => {
-      const hitInfo = this.player.attack('punch');
-      if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
+    this.uiManager.bindEvents({
+      onStart: (difficulty) => this.startGame(difficulty),
+      onRestart: (difficulty) => this.startGame(difficulty),
+      onBackToMenu: () => this.backToMenu()
     });
   }
 
-  setupEvents() {
+  initCharacters() {
+    this.player = new Stickman(this.scene, 0x2288ff, true);
+    this.enemy = new Stickman(this.scene, 0xff3300, false);
+
+    this.player.setCombatSystem(this.combatSystem);
+    this.enemy.setCombatSystem(this.combatSystem);
+
+    this.aiController.setCallbacks({
+      onAttack: (type) => this.handleEnemyAttack(type),
+      onBlockStart: () => this.enemy.startBlock(),
+      onBlockEnd: () => this.enemy.endBlock(),
+      onDodge: () => this.enemy.performDodge()
+    });
+  }
+
+  initScene() {
+    this.setupMobileControls();
+  }
+
+  setupMobileControls() {
+    const im = this.inputManager;
+
+    im.addMobileButton('btn-left',
+      () => { this.inputManager.moveLeft = true; },
+      () => { this.inputManager.moveLeft = false; }
+    );
+    im.addMobileButton('btn-right',
+      () => { this.inputManager.moveRight = true; },
+      () => { this.inputManager.moveRight = false; }
+    );
+
+    const jumpBtn = document.getElementById('btn-jump');
+    if (jumpBtn) {
+      jumpBtn.onmousedown = jumpBtn.ontouchstart = (e) => {
+        e.preventDefault();
+        if (this.gameState === 'playing') this.player.jump();
+      };
+    }
+
+    const blockBtn = document.getElementById('btn-block');
+    if (blockBtn) {
+      blockBtn.onmousedown = blockBtn.ontouchstart = (e) => {
+        e.preventDefault();
+        if (this.gameState === 'playing') this.player.startBlock();
+      };
+      blockBtn.onmouseup = blockBtn.ontouchend = (e) => {
+        e.preventDefault();
+        if (this.gameState === 'playing') this.player.endBlock();
+      };
+    }
+
+    const dodgeBtn = document.getElementById('btn-dodge');
+    if (dodgeBtn) {
+      dodgeBtn.onmousedown = dodgeBtn.ontouchstart = (e) => {
+        e.preventDefault();
+        if (this.gameState === 'playing') this.handlePlayerDodge();
+      };
+    }
+
+    const kickBtn = document.getElementById('btn-kick');
+    if (kickBtn) {
+      kickBtn.onmousedown = kickBtn.ontouchstart = (e) => {
+        e.preventDefault();
+        if (this.gameState === 'playing') this.handlePlayerAttack('kick');
+      };
+    }
+
+    const attackBtn = document.getElementById('btn-attack');
+    if (attackBtn) {
+      attackBtn.onmousedown = attackBtn.ontouchstart = (e) => {
+        e.preventDefault();
+        if (this.gameState === 'playing') this.handlePlayerAttack('punch');
+      };
+    }
+  }
+
+  bindEvents() {
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
-    window.addEventListener('keydown', (e) => {
-      if (this.gameState !== 'playing') return;
-      if (e.code === 'KeyA') this.moveLeft = true;
-      if (e.code === 'KeyD') this.moveRight = true;
-      if (e.code === 'KeyK' || e.code === 'Space') this.player.jump();
-      if (e.code === 'KeyJ') {
-        const hitInfo = this.player.attack('punch');
-        if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
-      }
-      if (e.code === 'KeyI') {
-        const hitInfo = this.player.attack('kick');
-        if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
-      }
+    this.inputManager.on('jump', () => {
+      if (this.gameState === 'playing') this.player.jump();
     });
 
-    window.addEventListener('keyup', (e) => {
-      if (e.code === 'KeyA') this.moveLeft = false;
-      if (e.code === 'KeyD') this.moveRight = false;
+    this.inputManager.on('blockStart', () => {
+      if (this.gameState === 'playing') this.player.startBlock();
+    });
+
+    this.inputManager.on('blockEnd', () => {
+      if (this.gameState === 'playing') this.player.endBlock();
+    });
+
+    this.inputManager.on('dodge', () => {
+      if (this.gameState === 'playing') this.handlePlayerDodge();
+    });
+
+    this.inputManager.on('attack', (data) => {
+      if (this.gameState === 'playing') this.handlePlayerAttack(data.type);
+    });
+
+    this.inputManager.on('combo', (data) => {
+      if (this.gameState === 'playing') this.handlePlayerCombo(data.combo);
     });
   }
 
-  startGame() {
-    this.gameState = 'playing';
-    this.player.reset();
-    this.enemy.reset();
-    this.updateHP();
-    document.getElementById('main-menu').classList.add('hidden');
-    document.getElementById('gameover-menu').classList.add('hidden');
-    document.getElementById('hud').classList.remove('hidden');
-    document.getElementById('mobile-controls').classList.remove('hidden');
+  handlePlayerAttack(type) {
+    const hitInfo = this.player.executeAttack(type);
+    if (hitInfo) {
+      this.checkAttackHit(this.player, this.enemy, hitInfo, false);
+    }
   }
 
-  checkCollision(attacker, target, hitInfo) {
+  handlePlayerDodge() {
+    this.player.performDodge();
+  }
+
+  handlePlayerCombo(combo) {
+    const hitInfo = this.player.executeAttack('punch', true, combo);
+    if (hitInfo) {
+      this.uiManager.showCombo(combo.name);
+      this.checkAttackHit(this.player, this.enemy, hitInfo, true);
+    }
+  }
+
+  handleEnemyAttack(type) {
+    const hitInfo = this.enemy.executeAttack(type);
+    if (hitInfo) {
+      this.checkAttackHit(this.enemy, this.player, hitInfo, false);
+    }
+  }
+
+  checkAttackHit(attacker, target, hitInfo, isCombo) {
     const dist = attacker.group.position.distanceTo(target.group.position);
-    if (dist < hitInfo.range + 0.3) {
-      target.takeDamage(hitInfo.damage, attacker.group.position);
-      this.updateHP();
-      this.createHitEffect(hitInfo.pos);
-      this.screenShake();
+    const facingAttacker = Math.sign(target.group.position.x - attacker.group.position.x) === attacker.direction;
+
+    if (dist < hitInfo.range + 0.3 && facingAttacker) {
+      const result = target.takeDamage(hitInfo.damage, attacker.group.position);
+
+      if (result.dodged) {
+        this.combatSystem.createHitEffect(hitInfo.pos, this.scene, false, false);
+      } else if (result.blocked) {
+        this.combatSystem.createHitEffect(hitInfo.pos, this.scene, false, true);
+        this.combatSystem.screenShake(this.camera, 0.1, 0.03, 2);
+      } else {
+        this.combatSystem.createHitEffect(hitInfo.pos, this.scene, isCombo, false);
+        const shakeIntensity = isCombo ? 0.3 : 0.2;
+        this.combatSystem.screenShake(this.camera, shakeIntensity);
+      }
+
+      this.updateUI();
 
       if (target.isDead) {
         this.endGame(attacker === this.player ? 'VICTORY' : 'DEFEAT');
@@ -193,78 +248,58 @@ class Game {
     }
   }
 
-  createHitEffect(pos) {
-    const particleCount = 12;
-    const geometry = new THREE.SphereGeometry(0.04, 8, 8);
-    const material = new THREE.MeshBasicMaterial({ color: 0xfff000 });
+  startGame(difficulty) {
+    this.currentDifficulty = difficulty;
+    this.gameState = 'playing';
+    this.aiController.setDifficulty(difficulty);
 
-    for (let i = 0; i < particleCount; i++) {
-      const p = new THREE.Mesh(geometry, material);
-      p.position.copy(pos);
-      this.scene.add(p);
+    this.player.reset();
+    this.enemy.reset();
+    this.inputManager.reset();
 
-      const dest = new THREE.Vector3(
-        pos.x + (Math.random() - 0.5) * 2,
-        pos.y + (Math.random() - 0.5) * 2,
-        pos.z + (Math.random() - 0.5) * 2
-      );
-
-      import('gsap').then(({ default: gsap }) => {
-        gsap.to(p.position, { x: dest.x, y: dest.y, z: dest.z, duration: 0.4, ease: "power2.out" });
-        gsap.to(p.scale, { x: 0, y: 0, z: 0, duration: 0.4, onComplete: () => this.scene.remove(p) });
-      });
-    }
+    this.uiManager.startGame();
+    this.updateUI();
   }
 
-  screenShake() {
-    const intensity = 0.2;
-    const originalPos = this.camera.position.clone();
-    import('gsap').then(({ default: gsap }) => {
-      gsap.to(this.camera.position, {
-        x: originalPos.x + (Math.random() - 0.5) * intensity,
-        y: originalPos.y + (Math.random() - 0.5) * intensity,
-        duration: 0.05, repeat: 3, yoyo: true,
-        onComplete: () => this.camera.position.copy(originalPos)
-      });
-    });
+  backToMenu() {
+    this.gameState = 'menu';
+    this.player.reset();
+    this.enemy.reset();
+    this.inputManager.reset();
+    this.uiManager.showMenu();
   }
 
-  updateHP() {
-    document.getElementById('player-hp').style.width = `${this.player.health}%`;
-    document.getElementById('enemy-hp').style.width = `${this.enemy.health}%`;
+  updateUI() {
+    this.uiManager.updateHP(this.player.health, this.enemy.health);
+    this.uiManager.updateStatus(this.player, true, this.player.getStatuses());
+    this.uiManager.updateStatus(this.enemy, false, this.enemy.getStatuses());
   }
 
   endGame(result) {
     this.gameState = 'gameover';
-    const title = document.getElementById('result-title');
-    title.innerText = result === 'VICTORY' ? '胜利！' : '失败...';
-    title.style.color = result === 'VICTORY' ? '#00f2ff' : '#ff007b';
-    setTimeout(() => {
-      document.getElementById('gameover-menu').classList.remove('hidden');
-      document.getElementById('mobile-controls').classList.add('hidden');
-    }, 1000);
+    this.uiManager.endGame(result);
   }
 
-  animate() {
-    requestAnimationFrame(() => this.animate());
-    this.controls.update();
+  update(deltaTime) {
+    if (this.gameState !== 'playing') return;
 
-    if (this.gameState === 'playing') {
-      const speed = 0.08;
-      if (this.moveLeft) this.player.group.position.x -= speed;
-      if (this.moveRight) this.player.group.position.x += speed;
+    if (this.inputManager.moveLeft) {
+      this.player.group.position.x -= GAME_CONFIG.character.moveSpeed;
+    }
+    if (this.inputManager.moveRight) {
+      this.player.group.position.x += GAME_CONFIG.character.moveSpeed;
+    }
 
-      // AI
-      const dist = this.enemy.group.position.distanceTo(this.player.group.position);
-      if (dist > 0.8) {
-        const dir = (this.player.group.position.x - this.enemy.group.position.x) > 0 ? 1 : -1;
-        this.enemy.group.position.x += dir * 0.03;
-      } else if (!this.enemy.isAttacking) {
-        if (Math.random() < 0.05) {
-          const hitInfo = this.enemy.attack(Math.random() > 0.5 ? 'punch' : 'kick');
-          if (hitInfo) this.checkCollision(this.enemy, this.player, hitInfo);
-        }
-      }
+    this.player.group.position.x = Math.max(-12, Math.min(12, this.player.group.position.x));
+
+    this.aiController.update(this.enemy, this.player, deltaTime);
+    this.enemy.group.position.x = Math.max(-12, Math.min(12, this.enemy.group.position.x));
+
+    if (this.enemy.executeAttack && this.enemy.isAttacking) {
+    }
+
+    if (this.enemy.dodgeCooldown > 0) {
+      this.enemy.dodgeCooldown -= deltaTime;
     }
 
     this.player.updateFacing(this.enemy.group.position);
@@ -272,6 +307,19 @@ class Game {
 
     this.player.update();
     this.enemy.update();
+
+    this.updateUI();
+  }
+
+  animate(currentTime = 0) {
+    requestAnimationFrame((t) => this.animate(t));
+
+    const deltaTime = currentTime - this.lastTime;
+    this.lastTime = currentTime;
+
+    this.controls.update();
+    this.update(deltaTime);
+
     this.renderer.render(this.scene, this.camera);
   }
 }
