@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import gsap from 'gsap';
 
+// 单一职责：表现一个火柴人——构建模型、播放动作、记录自身状态（血量/格挡/闪避）
+// 不负责输入、AI、伤害计算。对外只暴露动作 API 和必要的状态字段。
 export class Stickman {
     constructor(scene, color = 0xffffff, isPlayer = true) {
         this.scene = scene;
@@ -11,21 +13,20 @@ export class Stickman {
         this.maxHealth = 100;
         this.isAttacking = false;
         this.isDead = false;
+        this.isBlocking = false;
+        this.isDodging = false;
         this.velocity = new THREE.Vector3(0, 0, 0);
         this.direction = isPlayer ? 1 : -1;
+        this._blockTimer = null;
 
         this.init();
     }
 
     init() {
-        // AI Generated Texture Support
         const textureLoader = new THREE.TextureLoader();
         const baseTexture = textureLoader.load('/assets/skin_gen.svg',
-            // Success callback
             undefined,
-            // Progress callback
             undefined,
-            // Error callback - fallback to solid color
             () => console.warn('AI generated texture could not be loaded, using fallback.')
         );
 
@@ -36,19 +37,16 @@ export class Stickman {
             metalness: 0.2
         });
 
-        // Head
         const headGeo = new THREE.SphereGeometry(0.18, 32, 32);
         this.head = new THREE.Mesh(headGeo, material);
         this.head.position.y = 1.65;
         this.group.add(this.head);
 
-        // Torso
         const torsoGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.7);
         this.torso = new THREE.Mesh(torsoGeo, material);
         this.torso.position.y = 1.2;
         this.group.add(this.torso);
 
-        // Arms & Legs
         this.leftArm = this.createLimb(0.5, material);
         this.rightArm = this.createLimb(0.5, material);
         this.leftArm.position.set(-0.02, 1.45, 0);
@@ -62,11 +60,7 @@ export class Stickman {
         this.group.add(this.leftLeg, this.rightLeg);
 
         this.scene.add(this.group);
-        if (!this.isPlayer) {
-            this.group.position.x = 2;
-        } else {
-            this.group.position.x = -2;
-        }
+        this.group.position.x = this.isPlayer ? -2 : 2;
     }
 
     createLimb(length, material) {
@@ -78,11 +72,10 @@ export class Stickman {
         return limb;
     }
 
-    update(dt = 0.016) {
+    update() {
         if (this.isDead) return;
 
-        // Physics
-        this.velocity.y -= 0.01; // Gravity
+        this.velocity.y -= 0.01;
         this.group.position.y += this.velocity.y;
 
         if (this.group.position.y <= 0) {
@@ -91,13 +84,10 @@ export class Stickman {
             this.isJumping = false;
         }
 
-        // Simple idle animation if not attacking
-        if (!this.isAttacking) {
+        if (!this.isAttacking && !this.isBlocking && !this.isDodging) {
             const time = Date.now() * 0.005;
             this.leftArm.rotation.z = Math.sin(time) * 0.1;
             this.rightArm.rotation.z = -Math.sin(time) * 0.1;
-
-            // Subtle breathing/floating
             if (!this.isJumping) {
                 this.group.position.y = Math.sin(time * 0.5) * 0.02;
             }
@@ -105,39 +95,34 @@ export class Stickman {
     }
 
     jump() {
-        if (this.isDead || this.isJumping) return;
+        if (this.isDead || this.isJumping || this.isBlocking || this.isDodging) return;
         this.isJumping = true;
         this.velocity.y = 0.2;
     }
 
+    // 普通攻击：punch / kick
     attack(type = 'punch') {
-        if (this.isAttacking || this.isDead) return;
+        if (this.isAttacking || this.isDead || this.isBlocking || this.isDodging) return null;
         this.isAttacking = true;
 
-        const timeline = gsap.timeline({
-            onComplete: () => {
-                this.isAttacking = false;
-            }
-        });
-
+        const tl = gsap.timeline({ onComplete: () => { this.isAttacking = false; } });
         let damage = 10;
         let range = 0.8;
 
         if (type === 'punch') {
             const arm = this.rightArm;
-            timeline.to(arm.rotation, { x: -Math.PI / 1.2, duration: 0.1, ease: "back.out(2)" })
-                .to(arm.rotation, { x: 0, duration: 0.2, ease: "power2.in" });
+            tl.to(arm.rotation, { x: -Math.PI / 1.2, duration: 0.1, ease: 'back.out(2)' })
+                .to(arm.rotation, { x: 0, duration: 0.2, ease: 'power2.in' });
             damage = 10;
             range = 0.6;
         } else if (type === 'kick') {
             const leg = this.rightLeg;
-            timeline.to(leg.rotation, { x: -Math.PI / 1.5, z: 0.2, duration: 0.15, ease: "back.out(2)" })
-                .to(leg.rotation, { x: 0, z: 0, duration: 0.25, ease: "power2.in" });
+            tl.to(leg.rotation, { x: -Math.PI / 1.5, z: 0.2, duration: 0.15, ease: 'back.out(2)' })
+                .to(leg.rotation, { x: 0, z: 0, duration: 0.25, ease: 'power2.in' });
             damage = 15;
             range = 0.9;
         }
 
-        // Calculate attack position based on CURRENT direction
         return {
             type,
             damage,
@@ -146,17 +131,90 @@ export class Stickman {
         };
     }
 
+    // 连招攻击：根据 recipe 播放更夸张的动画并产生更高伤害
+    performCombo(recipe) {
+        if (this.isAttacking || this.isDead || this.isBlocking || this.isDodging || !recipe) return null;
+        this.isAttacking = true;
+
+        const tl = gsap.timeline({ onComplete: () => { this.isAttacking = false; } });
+
+        if (recipe.animation === 'tripleStrike') {
+            tl.to(this.rightArm.rotation, { x: -Math.PI / 1.2, duration: 0.08 })
+                .to(this.rightArm.rotation, { x: 0, duration: 0.08 })
+                .to(this.leftArm.rotation, { x: -Math.PI / 1.2, duration: 0.08 })
+                .to(this.leftArm.rotation, { x: 0, duration: 0.08 })
+                .to(this.rightLeg.rotation, { x: -Math.PI / 1.5, duration: 0.1 })
+                .to(this.rightLeg.rotation, { x: 0, duration: 0.15 });
+        } else if (recipe.animation === 'whirlwind') {
+            tl.to(this.group.rotation, { y: this.group.rotation.y + Math.PI * 2, duration: 0.45, ease: 'power2.inOut' });
+            tl.to(this.rightLeg.rotation, { x: -Math.PI / 1.4, duration: 0.2 }, 0)
+                .to(this.rightLeg.rotation, { x: 0, duration: 0.25 });
+        } else if (recipe.animation === 'uppercut') {
+            tl.to(this.group.position, { y: this.group.position.y + 0.6, duration: 0.18, ease: 'power2.out' })
+                .to(this.rightArm.rotation, { x: -Math.PI, duration: 0.12, ease: 'back.out(2)' }, '<')
+                .to(this.group.position, { y: 0, duration: 0.25, ease: 'bounce.out' })
+                .to(this.rightArm.rotation, { x: 0, duration: 0.2 }, '<');
+        }
+
+        return {
+            type: 'combo',
+            comboId: recipe.id,
+            damage: recipe.damage,
+            range: recipe.range,
+            pos: this.group.position.clone().add(new THREE.Vector3(this.direction * recipe.range, 1.2, 0))
+        };
+    }
+
+    // 主动格挡：双臂交叉抬起；durationMs 为 null 表示按住式格挡
+    block(durationMs = null) {
+        if (this.isDead || this.isAttacking || this.isDodging || this.isBlocking) return;
+        this.isBlocking = true;
+
+        gsap.killTweensOf(this.leftArm.rotation);
+        gsap.killTweensOf(this.rightArm.rotation);
+        gsap.to(this.leftArm.rotation, { x: -Math.PI / 2.5, z: 0.5, duration: 0.15 });
+        gsap.to(this.rightArm.rotation, { x: -Math.PI / 2.5, z: -0.5, duration: 0.15 });
+
+        if (durationMs) {
+            clearTimeout(this._blockTimer);
+            this._blockTimer = setTimeout(() => this.releaseBlock(), durationMs);
+        }
+    }
+
+    releaseBlock() {
+        if (!this.isBlocking) return;
+        this.isBlocking = false;
+        clearTimeout(this._blockTimer);
+        gsap.to(this.leftArm.rotation, { x: 0, z: 0, duration: 0.2 });
+        gsap.to(this.rightArm.rotation, { x: 0, z: 0, duration: 0.2 });
+    }
+
+    // 闪避：短距离横向位移并赋予无敌帧
+    dodge() {
+        if (this.isDead || this.isDodging || this.isAttacking) return;
+        this.isDodging = true;
+        if (this.isBlocking) this.releaseBlock();
+
+        const offset = -this.direction * 0.9; // 向背向目标方向闪避
+        gsap.to(this.group.position, {
+            x: this.group.position.x + offset,
+            duration: 0.22,
+            ease: 'power2.out'
+        });
+        gsap.to(this.group.rotation, {
+            z: this.direction * 0.4,
+            duration: 0.12,
+            yoyo: true,
+            repeat: 1,
+            onComplete: () => { this.group.rotation.z = 0; this.isDodging = false; }
+        });
+    }
+
     updateFacing(targetPos) {
         if (this.isDead) return;
-
-        // Determine direction based on target position
         const newDir = targetPos.x > this.group.position.x ? 1 : -1;
-
         if (newDir !== this.direction) {
             this.direction = newDir;
-            // Rotate the group to face the correct way
-            // If direction is 1 (right), rotation.y should be 0
-            // If direction is -1 (left), rotation.y should be PI
             gsap.to(this.group.rotation, {
                 y: this.direction === 1 ? 0 : Math.PI,
                 duration: 0.2
@@ -167,17 +225,14 @@ export class Stickman {
     takeDamage(amount, attackerPos) {
         if (this.isDead) return;
         this.health -= amount;
-
-        // Visual feedback
         this.flashColor(0xff0000);
 
-        // Knockback physics
         const knockback = (this.group.position.x - attackerPos.x) > 0 ? 0.3 : -0.3;
         gsap.to(this.group.position, {
             x: this.group.position.x + knockback,
             y: this.group.position.y + 0.1,
             duration: 0.2,
-            ease: "power2.out"
+            ease: 'power2.out'
         });
 
         if (this.health <= 0) {
@@ -186,20 +241,31 @@ export class Stickman {
         }
     }
 
+    // 格挡命中只受少量伤害并产生防御特效色
+    takeBlockedHit(amount, attackerPos) {
+        if (this.isDead) return;
+        this.health = Math.max(0, this.health - amount);
+        this.flashColor(0xffffff);
+        const knockback = (this.group.position.x - attackerPos.x) > 0 ? 0.1 : -0.1;
+        gsap.to(this.group.position, {
+            x: this.group.position.x + knockback,
+            duration: 0.15,
+            ease: 'power2.out'
+        });
+    }
+
     flashColor(colorHex) {
         const targetColor = new THREE.Color(this.color);
         this.group.traverse(child => {
             if (child.isMesh && child.material) {
                 const m = child.material;
-                // Instant flash to color
                 m.color.setHex(colorHex);
-                // Transition back to original color
                 gsap.to(m.color, {
                     r: targetColor.r,
                     g: targetColor.g,
                     b: targetColor.b,
                     duration: 0.3,
-                    ease: "power2.out"
+                    ease: 'power2.out'
                 });
             }
         });
@@ -207,16 +273,17 @@ export class Stickman {
 
     die() {
         this.isDead = true;
+        this.releaseBlock();
         gsap.to(this.group.rotation, {
             z: Math.PI / 2,
             x: Math.random() * Math.PI,
             duration: 0.6,
-            ease: "bounce.out"
+            ease: 'bounce.out'
         });
         gsap.to(this.group.position, {
             y: 0.1,
             duration: 0.6,
-            ease: "bounce.out"
+            ease: 'bounce.out'
         });
     }
 
@@ -225,11 +292,22 @@ export class Stickman {
         this.isDead = false;
         this.isAttacking = false;
         this.isJumping = false;
+        this.isBlocking = false;
+        this.isDodging = false;
+        clearTimeout(this._blockTimer);
         this.velocity.set(0, 0, 0);
 
-        // Kill any local animations on this group/sub-elements
         gsap.killTweensOf(this.group.position);
         gsap.killTweensOf(this.group.rotation);
+        gsap.killTweensOf(this.leftArm.rotation);
+        gsap.killTweensOf(this.rightArm.rotation);
+        gsap.killTweensOf(this.leftLeg.rotation);
+        gsap.killTweensOf(this.rightLeg.rotation);
+
+        this.leftArm.rotation.set(0, 0, 0);
+        this.rightArm.rotation.set(0, 0, 0);
+        this.leftLeg.rotation.set(0, 0, 0);
+        this.rightLeg.rotation.set(0, 0, 0);
 
         this.group.position.y = 0;
         this.group.rotation.z = 0;
@@ -245,7 +323,6 @@ export class Stickman {
             this.direction = -1;
         }
 
-        // Reset material colors just in case
         const targetColor = new THREE.Color(this.color);
         this.group.traverse(child => {
             if (child.isMesh && child.material) {

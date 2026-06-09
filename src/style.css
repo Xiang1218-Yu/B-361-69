@@ -1,6 +1,7 @@
 :root {
   --neon-blue: #0072ff;
   --neon-pink: #ff0044;
+  --neon-cyan: #00f2ff;
   --glass: rgba(0, 0, 0, 0.05);
   --glass-border: rgba(0, 0, 0, 0.1);
 }
@@ -26,7 +27,22 @@ body {
   right: 20px;
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
   pointer-events: none;
+  gap: 16px;
+}
+
+.player-hud,
+.enemy-hud {
+  flex: 0 1 420px;
+}
+
+.middle-hud {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }
 
 .health-bar-container {
@@ -66,6 +82,51 @@ body {
   color: #333;
 }
 
+.status-line {
+  margin-top: 6px;
+  height: 18px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--neon-pink);
+  letter-spacing: 1px;
+}
+
+.combo-banner {
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 4px;
+  background: linear-gradient(45deg, var(--neon-blue), var(--neon-pink));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  opacity: 0;
+  transform: scale(0.7);
+  transition: none;
+  pointer-events: none;
+}
+
+.combo-banner.show {
+  animation: comboPop 0.7s ease-out forwards;
+}
+
+@keyframes comboPop {
+  0% { opacity: 0; transform: scale(0.7); }
+  20% { opacity: 1; transform: scale(1.2); }
+  60% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+.difficulty-tag {
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid var(--glass-border);
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #333;
+  letter-spacing: 1px;
+}
+
 .menu-overlay {
   position: absolute;
   top: 0;
@@ -80,17 +141,79 @@ body {
   pointer-events: auto;
   z-index: 20;
   transition: opacity 0.5s;
+  padding: 20px;
+  box-sizing: border-box;
+  overflow-y: auto;
 }
 
 .menu-title {
-  font-size: 64px;
+  font-size: 56px;
   font-weight: 900;
   background: linear-gradient(45deg, var(--neon-blue), var(--neon-pink));
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  margin-bottom: 40px;
+  margin-bottom: 24px;
   letter-spacing: 10px;
+}
+
+.diff-panel {
+  width: min(720px, 92vw);
+  margin-bottom: 20px;
+}
+
+.diff-title {
+  text-align: center;
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 4px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  opacity: 0.8;
+}
+
+.diff-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.diff-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  transition: all 0.2s;
+  backdrop-filter: blur(8px);
+}
+
+.diff-btn:hover {
+  border-color: var(--neon-cyan);
+  background: rgba(0, 242, 255, 0.1);
+}
+
+.diff-btn.active {
+  border-color: var(--neon-pink);
+  background: rgba(255, 0, 122, 0.18);
+  box-shadow: 0 0 18px rgba(255, 0, 122, 0.3);
+}
+
+.diff-label {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 2px;
+}
+
+.diff-desc {
+  font-size: 12px;
+  opacity: 0.75;
+  line-height: 1.4;
 }
 
 .btn {
@@ -116,18 +239,38 @@ body {
 }
 
 .controls-hint {
-  position: absolute;
-  bottom: 100px;
-  left: 50%;
-  transform: translateX(-50%);
+  margin-top: 18px;
   color: #fff;
-  font-size: 16px;
-  background: rgba(255, 255, 255, 0.1);
-  padding: 10px 30px;
-  border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  font-size: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 14px 24px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
   backdrop-filter: blur(5px);
-  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
+  text-align: center;
+  max-width: min(720px, 92vw);
+}
+
+.hint-row {
+  margin-bottom: 6px;
+}
+
+.hint-secondary {
+  opacity: 0.7;
+  font-size: 12px;
+  margin-top: 8px;
+}
+
+.combo-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  justify-content: center;
+  font-size: 13px;
+  opacity: 0.9;
 }
 
 #mobile-controls {
@@ -137,21 +280,23 @@ body {
   width: 100%;
   display: flex;
   justify-content: center;
-  gap: 15px;
+  gap: 12px;
+  flex-wrap: wrap;
   pointer-events: none;
   z-index: 15;
 }
 
 .control-btn {
-  width: 70px;
-  height: 70px;
-  background: rgba(255, 255, 255, 0.8);
+  width: 60px;
+  height: 60px;
+  background: rgba(255, 255, 255, 0.85);
   border: 2px solid var(--neon-blue);
   border-radius: 50%;
   display: flex;
   justify-content: center;
   align-items: center;
   font-weight: 800;
+  font-size: 14px;
   color: var(--neon-blue);
   pointer-events: auto;
   cursor: pointer;
@@ -173,6 +318,16 @@ body {
 
 .action-btn:active {
   background: var(--neon-pink);
+  color: white;
+}
+
+.defense-btn {
+  border-color: #2ecc71;
+  color: #2ecc71;
+}
+
+.defense-btn:active {
+  background: #2ecc71;
   color: white;
 }
 
