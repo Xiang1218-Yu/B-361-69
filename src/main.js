@@ -1,32 +1,54 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Stickman } from './Stickman';
-import { characterStats, gameConfig } from './mock';
+import { Stickman } from './entities/Stickman.js';
+import { DIFFICULTY_LEVELS, DEFAULT_DIFFICULTY } from './config/DifficultyConfig.js';
+import { gameConfig } from './mock.js';
+import { InputManager } from './core/InputManager.js';
+import { CombatSystem } from './core/CombatSystem.js';
+import { AIController } from './core/AIController.js';
+import { EffectManager } from './effects/EffectManager.js';
+import { UIManager } from './ui/UIManager.js';
 import './style.css';
 
 class Game {
   constructor() {
     this.canvas = document.getElementById('game-canvas');
     this.uiLayer = document.getElementById('ui-layer');
-    this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true });
-
-    this.stats = characterStats;
     this.config = gameConfig;
+    this.difficulty = DIFFICULTY_LEVELS[DEFAULT_DIFFICULTY];
+    this.gameState = 'menu';
     this.player = null;
     this.enemy = null;
-    this.gameState = 'menu'; // menu, playing, gameover
+    this.stats = { comboCount: 0, bestCombo: '', blocks: 0, dodges: 0 };
 
-    this.init();
+    this._initRenderer();
+    this._initScene();
+    this._initCamera();
+    this._initCharacters();
+    this._initModules();
+    this._bindUIEvents();
+    this._bindInputEvents();
+
+    this.ui.renderMainMenu();
+    this._animate();
   }
 
-  init() {
+  _initRenderer() {
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setClearColor(0xf5f5f5); // Clean light gray
+    this.renderer.setClearColor(0xf5f5f5);
 
-    // Lights
+    window.addEventListener('resize', () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  }
+
+  _initScene() {
+    this.scene = new THREE.Scene();
+
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
     this.scene.add(ambientLight);
 
@@ -34,12 +56,10 @@ class Game {
     directionalLight.position.set(5, 10, 5);
     this.scene.add(directionalLight);
 
-    // Add back point lights for depth
     const p1 = new THREE.PointLight(0xffffff, 0.5);
     p1.position.set(-5, 5, 5);
     this.scene.add(p1);
 
-    // Floor with AI Generated Texture
     const textureLoader = new THREE.TextureLoader();
     const floorTexture = textureLoader.load('/assets/floor_gen.svg');
     floorTexture.wrapS = floorTexture.wrapT = THREE.RepeatWrapping;
@@ -54,217 +74,263 @@ class Game {
       color: 0xffffff,
       map: floorTexture,
       metalness: 0,
-      roughness: 1
+      roughness: 1,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -0.02;
     this.scene.add(floor);
+  }
 
-    // Camera
+  _initCamera() {
+    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
     this.camera.position.set(this.config.cameraStartPos.x, this.config.cameraStartPos.y, this.config.cameraStartPos.z);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.maxPolarAngle = Math.PI / 2;
-
-    // Characters
-    this.player = new Stickman(this.scene, 0x2288ff, true); // Cool Blue Player
-    this.enemy = new Stickman(this.scene, 0xff3300, false); // Hot Red Enemy
-
-    this.setupUI();
-    this.setupEvents();
-    this.animate();
   }
 
-  setupUI() {
-    this.uiLayer.innerHTML = `
-            <div id="main-menu" class="menu-overlay">
-                <h1 class="menu-title">3D 火柴人格斗</h1>
-                <button id="start-btn" class="btn">开始游戏</button>
-                <div class="controls-hint">
-                    A / D : 移动 | K / Space : 跳跃 | J : 拳 | I : 踢
-                </div>
-            </div>
-            
-            <div id="hud" class="hud-container hidden">
-                <div class="player-hud">
-                    <div class="character-name">玩家 (PLAYER)</div>
-                    <div class="health-bar-container">
-                        <div id="player-hp" class="health-bar player-health"></div>
-                    </div>
-                </div>
-                <div class="enemy-hud">
-                    <div class="character-name" style="text-align: right;">对手 (ENEMY)</div>
-                    <div class="health-bar-container">
-                        <div id="enemy-hp" class="health-bar enemy-health"></div>
-                    </div>
-                </div>
-            </div>
-
-            <div id="mobile-controls" class="hidden">
-                <div class="control-btn" id="btn-left">←</div>
-                <div class="control-btn" id="btn-right">→</div>
-                <div class="control-btn action-btn" id="btn-jump">跳 (K)</div>
-                <div class="control-btn action-btn" id="btn-kick">踢 (I)</div>
-                <div class="control-btn action-btn" id="btn-attack">拳 (J)</div>
-            </div>
-
-            <div id="gameover-menu" class="menu-overlay hidden">
-                <h1 id="result-title" class="menu-title">游戏结束</h1>
-                <button id="restart-btn" class="btn">重新开始</button>
-            </div>
-        `;
-
-    document.getElementById('start-btn').onclick = () => this.startGame();
-    document.getElementById('restart-btn').onclick = () => this.startGame();
-
-    // Button events
-    const setupMobileBtn = (id, startAction, endAction) => {
-      const btn = document.getElementById(id);
-      btn.onmousedown = btn.ontouchstart = (e) => { e.preventDefault(); startAction(); };
-      if (endAction) {
-        btn.onmouseup = btn.ontouchend = (e) => { e.preventDefault(); endAction(); };
-      }
-    };
-
-    setupMobileBtn('btn-left', () => this.moveLeft = true, () => this.moveLeft = false);
-    setupMobileBtn('btn-right', () => this.moveRight = true, () => this.moveRight = false);
-    setupMobileBtn('btn-jump', () => this.player.jump());
-    setupMobileBtn('btn-kick', () => {
-      const hitInfo = this.player.attack('kick');
-      if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
-    });
-    setupMobileBtn('btn-attack', () => {
-      const hitInfo = this.player.attack('punch');
-      if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
-    });
+  _initCharacters() {
+    this.player = new Stickman(this.scene, 0x2288ff, true);
+    this.enemy = new Stickman(this.scene, 0xff3300, false);
   }
 
-  setupEvents() {
-    window.addEventListener('resize', () => {
-      this.camera.aspect = window.innerWidth / window.innerHeight;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+  _initModules() {
+    this.input = new InputManager(this.difficulty.comboWindowMs);
+    this.combat = new CombatSystem(this.difficulty);
+    this.ai = new AIController(this.difficulty);
+    this.effects = new EffectManager(this.scene, this.camera);
+    this.ui = new UIManager(this.uiLayer);
+  }
+
+  _bindUIEvents() {
+    this.ui.on('start', ({ difficulty }) => {
+      this.difficulty = DIFFICULTY_LEVELS[difficulty];
+      this.combat.setDifficulty(this.difficulty);
+      this.ai.setDifficulty(this.difficulty);
+      this.input.setComboWindow(this.difficulty.comboWindowMs);
+      this._startGame();
     });
 
-    window.addEventListener('keydown', (e) => {
-      if (this.gameState !== 'playing') return;
-      if (e.code === 'KeyA') this.moveLeft = true;
-      if (e.code === 'KeyD') this.moveRight = true;
-      if (e.code === 'KeyK' || e.code === 'Space') this.player.jump();
-      if (e.code === 'KeyJ') {
-        const hitInfo = this.player.attack('punch');
-        if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
-      }
-      if (e.code === 'KeyI') {
-        const hitInfo = this.player.attack('kick');
-        if (hitInfo) this.checkCollision(this.player, this.enemy, hitInfo);
+    this.ui.on('restart', () => this._startGame());
+    this.ui.on('backToMenu', () => this._backToMenu());
+  }
+
+  _bindInputEvents() {
+    this.input.on('moveLeft', () => { this._moveLeft = true; });
+    this.input.on('moveRight', () => { this._moveRight = true; });
+    this.input.on('moveLeftStop', () => { this._moveLeft = false; });
+    this.input.on('moveRightStop', () => { this._moveRight = false; });
+
+    this.input.on('jump', () => {
+      if (this.gameState === 'playing') this.player.jump();
+    });
+
+    this.input.on('punch', () => {
+      if (this.gameState === 'playing') this._handlePlayerAttack('punch');
+    });
+
+    this.input.on('kick', () => {
+      if (this.gameState === 'playing') this._handlePlayerAttack('kick');
+    });
+
+    this.input.on('block', () => {
+      if (this.gameState === 'playing' && this.combat.canBlock(this.player)) {
+        this.player.startBlock();
       }
     });
 
-    window.addEventListener('keyup', (e) => {
-      if (e.code === 'KeyA') this.moveLeft = false;
-      if (e.code === 'KeyD') this.moveRight = false;
+    this.input.on('blockStop', () => {
+      if (this.gameState === 'playing') this.player.stopBlock();
+    });
+
+    this.input.on('dodge', () => {
+      if (this.gameState === 'playing' && this.combat.canDodge(this.player)) {
+        this.player.dodge(-this.player.direction);
+      }
+    });
+
+    this.input.on('combo', (combo) => {
+      if (this.gameState === 'playing') this._handlePlayerCombo(combo);
     });
   }
 
-  startGame() {
+  _startGame() {
     this.gameState = 'playing';
+    this._moveLeft = false;
+    this._moveRight = false;
+    this.stats = { comboCount: 0, bestCombo: '', blocks: 0, dodges: 0 };
+
     this.player.reset();
     this.enemy.reset();
-    this.updateHP();
-    document.getElementById('main-menu').classList.add('hidden');
-    document.getElementById('gameover-menu').classList.add('hidden');
-    document.getElementById('hud').classList.remove('hidden');
-    document.getElementById('mobile-controls').classList.remove('hidden');
+    this.ai.reset();
+    this.input.reset();
+    this.input.bind();
+
+    this.ui.renderHUD();
+    this._bindMobileControls();
+    this.ui.updateHP(this.player.health, this.enemy.health);
   }
 
-  checkCollision(attacker, target, hitInfo) {
-    const dist = attacker.group.position.distanceTo(target.group.position);
-    if (dist < hitInfo.range + 0.3) {
-      target.takeDamage(hitInfo.damage, attacker.group.position);
-      this.updateHP();
-      this.createHitEffect(hitInfo.pos);
-      this.screenShake();
-
-      if (target.isDead) {
-        this.endGame(attacker === this.player ? 'VICTORY' : 'DEFEAT');
-      }
-    }
+  _backToMenu() {
+    this.gameState = 'menu';
+    this.input.unbind();
+    this.ui.renderMainMenu();
   }
 
-  createHitEffect(pos) {
-    const particleCount = 12;
-    const geometry = new THREE.SphereGeometry(0.04, 8, 8);
-    const material = new THREE.MeshBasicMaterial({ color: 0xfff000 });
-
-    for (let i = 0; i < particleCount; i++) {
-      const p = new THREE.Mesh(geometry, material);
-      p.position.copy(pos);
-      this.scene.add(p);
-
-      const dest = new THREE.Vector3(
-        pos.x + (Math.random() - 0.5) * 2,
-        pos.y + (Math.random() - 0.5) * 2,
-        pos.z + (Math.random() - 0.5) * 2
-      );
-
-      import('gsap').then(({ default: gsap }) => {
-        gsap.to(p.position, { x: dest.x, y: dest.y, z: dest.z, duration: 0.4, ease: "power2.out" });
-        gsap.to(p.scale, { x: 0, y: 0, z: 0, duration: 0.4, onComplete: () => this.scene.remove(p) });
-      });
-    }
-  }
-
-  screenShake() {
-    const intensity = 0.2;
-    const originalPos = this.camera.position.clone();
-    import('gsap').then(({ default: gsap }) => {
-      gsap.to(this.camera.position, {
-        x: originalPos.x + (Math.random() - 0.5) * intensity,
-        y: originalPos.y + (Math.random() - 0.5) * intensity,
-        duration: 0.05, repeat: 3, yoyo: true,
-        onComplete: () => this.camera.position.copy(originalPos)
+  _bindMobileControls() {
+    this.ui.on('mobileButtonsReady', ({ setupMobileBtn }) => {
+      setupMobileBtn('btn-left', () => { this._moveLeft = true; }, () => { this._moveLeft = false; });
+      setupMobileBtn('btn-right', () => { this._moveRight = true; }, () => { this._moveRight = false; });
+      setupMobileBtn('btn-jump', () => this.player.jump());
+      setupMobileBtn('btn-punch', () => this._handlePlayerAttack('punch'));
+      setupMobileBtn('btn-kick', () => this._handlePlayerAttack('kick'));
+      setupMobileBtn('btn-block', () => {
+        if (this.combat.canBlock(this.player)) this.player.startBlock();
+      }, () => this.player.stopBlock());
+      setupMobileBtn('btn-dodge', () => {
+        if (this.combat.canDodge(this.player)) this.player.dodge(-this.player.direction);
       });
     });
   }
 
-  updateHP() {
-    document.getElementById('player-hp').style.width = `${this.player.health}%`;
-    document.getElementById('enemy-hp').style.width = `${this.enemy.health}%`;
+  _handlePlayerAttack(type) {
+    const hitInfo = this.player.attack(type);
+    if (!hitInfo) return;
+
+    const adjustedDamage = this.combat.calculateDamage(hitInfo.damage, true, false, null);
+    hitInfo.damage = adjustedDamage;
+    this._resolveHit(this.player, this.enemy, hitInfo);
   }
 
-  endGame(result) {
+  _handlePlayerCombo(combo) {
+    const hitInfo = this.player.comboAttack(combo);
+    if (!hitInfo) return;
+
+    this.stats.comboCount++;
+    if (!this.stats.bestCombo || combo.sequence.length > (this.stats.bestComboLength || 0)) {
+      this.stats.bestCombo = combo.name;
+      this.stats.bestComboLength = combo.sequence.length;
+    }
+
+    const adjustedDamage = this.combat.calculateDamage(hitInfo.damage, true, true, combo.damageMultiplier);
+    hitInfo.damage = adjustedDamage;
+
+    this.ui.showCombo(combo.name);
+    this._resolveHit(this.player, this.enemy, hitInfo);
+  }
+
+  _resolveHit(attacker, target, hitInfo) {
+    const result = this.combat.resolveAttack(attacker, target, hitInfo);
+
+    if (!result.hit) {
+      if (result.dodgeSuccess) {
+        this.effects.createDodgeEffect(hitInfo.pos);
+        if (target === this.player) this.stats.dodges++;
+      }
+      return;
+    }
+
+    if (result.blocked) {
+      target.takeDamage(result.damage, attacker.group.position, result.knockback, 0);
+      this.effects.createBlockEffect(hitInfo.pos);
+      this.effects.screenShake(0.1);
+      if (target === this.player) this.stats.blocks++;
+    } else {
+      target.takeDamage(result.damage, attacker.group.position, result.knockback, hitInfo.stunDuration || 0);
+
+      if (hitInfo.comboId) {
+        this.effects.createComboEffect(hitInfo.pos, hitInfo.comboId);
+        this.effects.heavyScreenShake();
+      } else {
+        this.effects.createHitEffect(hitInfo.pos);
+        this.effects.screenShake();
+      }
+    }
+
+    this.ui.updateHP(this.player.health, this.enemy.health);
+    this._updateStatusIndicators();
+
+    if (target.isDead) {
+      this._endGame(attacker === this.player ? 'VICTORY' : 'DEFEAT');
+    }
+  }
+
+  _updateStatusIndicators() {
+    this.ui.showStatus('player', {
+      blocking: this.player.isBlocking,
+      dodging: this.player.isDodging,
+      stunned: this.player.isStunned,
+    });
+    this.ui.showStatus('enemy', {
+      blocking: this.enemy.isBlocking,
+      dodging: this.enemy.isDodging,
+      stunned: this.enemy.isStunned,
+    });
+  }
+
+  _handleAI() {
+    const aiResult = this.ai.update(this.enemy, this.player, 16);
+    if (!aiResult) return;
+
+    switch (aiResult.action) {
+      case 'move':
+        this.enemy.group.position.x += aiResult.dir * aiResult.speed;
+        break;
+
+      case 'attack': {
+        const hitInfo = this.enemy.attack(aiResult.type);
+        if (hitInfo) {
+          const adjustedDamage = this.combat.calculateDamage(hitInfo.damage, false, false, null);
+          hitInfo.damage = adjustedDamage;
+          this._resolveHit(this.enemy, this.player, hitInfo);
+        }
+        break;
+      }
+
+      case 'comboAttack': {
+        const hitInfo = this.enemy.comboAttack(aiResult.combo);
+        if (hitInfo) {
+          const adjustedDamage = this.combat.calculateDamage(hitInfo.damage, false, true, aiResult.combo.damageMultiplier);
+          hitInfo.damage = adjustedDamage;
+          this._resolveHit(this.enemy, this.player, hitInfo);
+        }
+        break;
+      }
+
+      case 'block':
+        this.enemy.startBlock();
+        break;
+
+      case 'blockStop':
+        this.enemy.stopBlock();
+        break;
+
+      case 'dodge':
+        this.enemy.dodge(aiResult.dir);
+        break;
+    }
+  }
+
+  _endGame(result) {
     this.gameState = 'gameover';
-    const title = document.getElementById('result-title');
-    title.innerText = result === 'VICTORY' ? '胜利！' : '失败...';
-    title.style.color = result === 'VICTORY' ? '#00f2ff' : '#ff007b';
+    this.input.unbind();
+
     setTimeout(() => {
-      document.getElementById('gameover-menu').classList.remove('hidden');
-      document.getElementById('mobile-controls').classList.add('hidden');
+      this.ui.showGameOver(result, this.stats);
     }, 1000);
   }
 
-  animate() {
-    requestAnimationFrame(() => this.animate());
+  _animate() {
+    requestAnimationFrame(() => this._animate());
     this.controls.update();
 
     if (this.gameState === 'playing') {
       const speed = 0.08;
-      if (this.moveLeft) this.player.group.position.x -= speed;
-      if (this.moveRight) this.player.group.position.x += speed;
+      if (this._moveLeft) this.player.group.position.x -= speed;
+      if (this._moveRight) this.player.group.position.x += speed;
 
-      // AI
-      const dist = this.enemy.group.position.distanceTo(this.player.group.position);
-      if (dist > 0.8) {
-        const dir = (this.player.group.position.x - this.enemy.group.position.x) > 0 ? 1 : -1;
-        this.enemy.group.position.x += dir * 0.03;
-      } else if (!this.enemy.isAttacking) {
-        if (Math.random() < 0.05) {
-          const hitInfo = this.enemy.attack(Math.random() > 0.5 ? 'punch' : 'kick');
-          if (hitInfo) this.checkCollision(this.enemy, this.player, hitInfo);
-        }
-      }
+      this._handleAI();
     }
 
     this.player.updateFacing(this.enemy.group.position);

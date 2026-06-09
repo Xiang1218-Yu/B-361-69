@@ -1,0 +1,55 @@
+export const COMBO_DEFINITIONS = [
+  {
+    id: 'triple_punch',
+    name: '三连拳',
+    sequence: ['KeyJ', 'KeyJ', 'KeyJ'],
+    damageMultiplier: 2.0,
+    range: 0.7,
+    knockback: 0.5,
+    stunDuration: 300,
+    animationType: 'triple_punch',
+  },
+  {
+    id: 'double_kick',
+    name: '双飞踢',
+    sequence: ['KeyI', 'KeyI'],
+    damageMultiplier: 1.8,
+    range: 1.0,
+    knockback: 0.6,
+    stunDuration: 400,
+    animationType: 'double_kick',
+  },
+  {
+    id: 'punch_kick',
+    name: '拳踢连击',
+    sequence: ['KeyJ', 'KeyI'],
+    damageMultiplier: 1.6,
+    range: 0.85,
+    knockback: 0.4,
+    stunDuration: 250,
+    animationType: 'punch_kick',
+  },
+  {
+    id: 'uppercut',
+    name: '升龙拳',
+    sequence: ['KeyJ', 'KeyJ', 'KeyI'],
+    damageMultiplier: 2.5,
+    range: 0.75,
+    knockback: 0.8,
+    stunDuration: 600,
+    animationType: 'uppercut',
+  },
+  {
+    id: 'whirlwind',
+    name: '旋风腿',
+    sequence: ['KeyI', 'KeyJ', 'KeyI'],
+    damageMultiplier: 2.8,
+    range: 1.1,
+    knockback: 0.7,
+    stunDuration: 500,
+    animationType: 'whirlwind',
+  },
+];
+
+export const COMBO_INPUT_WINDOW_MS = 500;
+export const MAX_COMBO_HISTORY = 5;
